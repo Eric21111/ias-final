@@ -1,0 +1,1321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CASE #02 — Operation Insider Whack-A-Mole | USIU Forensics Console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+
+/* ============================================================
+   TOKENS
+   ============================================================ */
+:root{
+  --void:#05080a;
+  --panel:#0b1117;
+  --panel-2:#0f1822;
+  --line:#1c2a36;
+  --line-bright:#27404f;
+  --green:#00ff9c;
+  --green-dim:#0a5c40;
+  --red:#ff3b5c;
+  --red-dim:#5c1626;
+  --amber:#ffb800;
+  --amber-dim:#5c4506;
+  --text:#cdd9e1;
+  --text-dim:#7d93a3;
+  --text-bright:#eef5f8;
+  --mono: 'JetBrains Mono', monospace;
+  --head: 'Space Grotesk', sans-serif;
+  --body: 'Inter', sans-serif;
+}
+
+*{margin:0;padding:0;box-sizing:border-box;}
+html{scroll-behavior:smooth;}
+
+body{
+  background:var(--void);
+  color:var(--text);
+  font-family:var(--body);
+  line-height:1.6;
+  overflow-x:hidden;
+  position:relative;
+}
+
+/* faint scanline / grid texture across whole page */
+body::before{
+  content:"";
+  position:fixed;
+  inset:0;
+  pointer-events:none;
+  z-index:2;
+  background-image:
+    linear-gradient(rgba(0,255,156,0.018) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,255,156,0.018) 1px, transparent 1px);
+  background-size: 38px 38px;
+  mix-blend-mode:screen;
+}
+
+a{color:var(--green);text-decoration:none;}
+::selection{background:var(--green-dim);color:var(--text-bright);}
+
+.eyebrow{
+  font-family:var(--mono);
+  font-size:0.72rem;
+  letter-spacing:0.18em;
+  text-transform:uppercase;
+  color:var(--text-dim);
+}
+
+.mono{font-family:var(--mono);}
+
+button{font-family:inherit;cursor:pointer;}
+
+/* visible keyboard focus */
+a:focus-visible, button:focus-visible, [tabindex]:focus-visible{
+  outline:2px solid var(--green);
+  outline-offset:3px;
+}
+
+@media (prefers-reduced-motion: reduce){
+  *{animation-duration:0.001ms !important; animation-iteration-count:1 !important; transition-duration:0.001ms !important; scroll-behavior:auto !important;}
+}
+
+/* ============================================================
+   BOOT / INTRO OVERLAY
+   ============================================================ */
+#boot{
+  position:fixed; inset:0; z-index:9999;
+  background:var(--void);
+  color:var(--green);
+  font-family:var(--mono);
+  display:flex; align-items:center; justify-content:center;
+  padding:2rem;
+  transition:opacity 0.6s ease, visibility 0.6s ease;
+}
+#boot.hidden{opacity:0; visibility:hidden; pointer-events:none;}
+#boot pre{
+  font-size:clamp(0.65rem, 1.6vw, 0.95rem);
+  line-height:1.5;
+  white-space:pre-wrap;
+}
+#boot .cursor{display:inline-block; width:8px; background:var(--green); animation:blink 1s steps(1) infinite;}
+@keyframes blink{50%{opacity:0;}}
+
+/* ============================================================
+   ALERT BANNER (sticky top)
+   ============================================================ */
+#alertbar{
+  position:sticky; top:0; z-index:500;
+  background:linear-gradient(180deg, #150509, #0b1117);
+  border-bottom:1px solid var(--red-dim);
+  font-family:var(--mono);
+  font-size:0.72rem;
+  letter-spacing:0.08em;
+  overflow:hidden;
+}
+#alertbar .marquee-track{
+  display:flex; white-space:nowrap; gap:3rem;
+  padding:0.5rem 0;
+  animation:marquee 26s linear infinite;
+}
+@keyframes marquee{
+  from{transform:translateX(0);}
+  to{transform:translateX(-50%);}
+}
+#alertbar .marquee-track span{display:inline-flex; align-items:center; gap:0.5rem; color:var(--text-dim);}
+#alertbar .dot{width:6px;height:6px;border-radius:50%;background:var(--red); box-shadow:0 0 8px var(--red); animation:pulse 1.6s ease-in-out infinite;}
+@keyframes pulse{0%,100%{opacity:1;}50%{opacity:0.35;}}
+#alertbar strong{color:var(--red);}
+#alertbar .amber{color:var(--amber);}
+
+/* ============================================================
+   LAYOUT SHELL
+   ============================================================ */
+.shell{
+  display:grid;
+  grid-template-columns: 260px 1fr;
+  min-height:100vh;
+  position:relative;
+  z-index:1;
+}
+@media (max-width: 900px){
+  .shell{grid-template-columns:1fr;}
+}
+
+/* ---- SIDEBAR ---- */
+#sidebar{
+  position:sticky; top:0;
+  height:100vh;
+  border-right:1px solid var(--line);
+  background:linear-gradient(180deg, var(--panel), var(--void));
+  display:flex; flex-direction:column;
+  z-index:50;
+}
+@media (max-width:900px){
+  #sidebar{
+    position:sticky; top:33px; /* below alertbar */
+    height:auto; max-height:none;
+    border-right:none; border-bottom:1px solid var(--line);
+  }
+}
+
+.case-id{
+  padding:1.4rem 1.2rem 1rem;
+  border-bottom:1px solid var(--line);
+}
+.case-id .tag{
+  display:inline-block;
+  font-family:var(--mono); font-size:0.62rem; letter-spacing:0.14em;
+  color:var(--void); background:var(--green);
+  padding:0.2rem 0.45rem; border-radius:2px; margin-bottom:0.6rem;
+  font-weight:700;
+}
+.case-id h1{
+  font-family:var(--head); font-size:1.05rem; color:var(--text-bright);
+  line-height:1.25; font-weight:700; letter-spacing:-0.01em;
+}
+.case-id .sub{font-family:var(--mono); font-size:0.68rem; color:var(--text-dim); margin-top:0.4rem;}
+
+#navlist{
+  list-style:none;
+  flex:1;
+  overflow-y:auto;
+  padding:0.6rem 0;
+}
+@media (max-width:900px){
+  #navlist{
+    display:flex; overflow-x:auto; overflow-y:visible; padding:0.6rem;
+    gap:0.3rem;
+  }
+  #navlist::-webkit-scrollbar{height:4px;}
+}
+#navlist li{display:block;}
+#navlist a{
+  display:flex; align-items:center; gap:0.55rem;
+  padding:0.6rem 1.2rem;
+  font-family:var(--mono); font-size:0.74rem; letter-spacing:0.03em;
+  color:var(--text-dim);
+  border-left:2px solid transparent;
+  white-space:nowrap;
+  transition:color .15s, border-color .15s, background .15s;
+}
+@media (max-width:900px){
+  #navlist a{border-left:none; border-bottom:2px solid transparent; padding:0.5rem 0.8rem; border-radius:4px;}
+}
+#navlist a:hover{color:var(--text-bright); background:rgba(0,255,156,0.04);}
+#navlist a.active{
+  color:var(--green);
+  border-left-color:var(--green);
+  background:rgba(0,255,156,0.06);
+}
+@media (max-width:900px){
+  #navlist a.active{border-bottom-color:var(--green); border-left:none;}
+}
+#navlist .num{font-size:0.65rem; opacity:0.6; min-width:1.4em;}
+
+#sidebar-foot{
+  padding:0.9rem 1.2rem 1.1rem;
+  border-top:1px solid var(--line);
+  font-family:var(--mono);
+  font-size:0.64rem;
+  color:var(--text-dim);
+}
+@media (max-width:900px){ #sidebar-foot{display:none;} }
+#sidebar-foot .row{display:flex; justify-content:space-between; padding:0.15rem 0;}
+#sidebar-foot .ok{color:var(--green);}
+
+/* ============================================================
+   MAIN
+   ============================================================ */
+main{min-width:0;}
+
+.hero{
+  position:relative;
+  padding:5.5rem 6vw 4.5rem;
+  border-bottom:1px solid var(--line);
+  overflow:hidden;
+  background:
+    radial-gradient(ellipse 70% 60% at 80% -10%, rgba(0,255,156,0.08), transparent 60%),
+    radial-gradient(ellipse 60% 50% at 0% 100%, rgba(255,59,92,0.07), transparent 60%),
+    var(--void);
+}
+.hero .crumbs{
+  font-family:var(--mono); font-size:0.7rem; color:var(--text-dim); letter-spacing:0.08em;
+  margin-bottom:1.6rem;
+}
+.hero .crumbs .green{color:var(--green);}
+.hero h1{
+  font-family:var(--head);
+  font-weight:700;
+  font-size:clamp(2.1rem, 5.4vw, 4.2rem);
+  line-height:1.04;
+  color:var(--text-bright);
+  letter-spacing:-0.015em;
+  max-width:16ch;
+}
+.hero h1 em{
+  font-style:italic; color:var(--green); font-weight:500;
+}
+.hero .desc{
+  margin-top:1.6rem;
+  max-width:54ch;
+  color:var(--text-dim);
+  font-size:1.02rem;
+}
+.hero .meta-grid{
+  margin-top:2.6rem;
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:1px;
+  background:var(--line);
+  border:1px solid var(--line);
+  max-width:760px;
+}
+@media (max-width:700px){.hero .meta-grid{grid-template-columns:repeat(2,1fr);}}
+.hero .meta-grid div{
+  background:var(--void);
+  padding:0.9rem 1rem;
+}
+.hero .meta-grid .k{font-family:var(--mono); font-size:0.62rem; letter-spacing:0.1em; color:var(--text-dim); text-transform:uppercase;}
+.hero .meta-grid .v{font-family:var(--mono); font-size:0.85rem; color:var(--text-bright); margin-top:0.3rem;}
+.hero .meta-grid .v.red{color:var(--red);}
+.hero .meta-grid .v.amber{color:var(--amber);}
+.hero .meta-grid .v.green{color:var(--green);}
+
+.hero .agents{
+  margin-top:2rem;
+  display:flex; gap:1.6rem; flex-wrap:wrap;
+}
+.agent-chip{
+  display:flex; align-items:center; gap:0.6rem;
+  font-family:var(--mono); font-size:0.74rem; color:var(--text-dim);
+}
+.agent-chip .id-dot{
+  width:30px;height:30px;border-radius:50%;
+  border:1px solid var(--line-bright);
+  display:flex;align-items:center;justify-content:center;
+  color:var(--green); font-weight:700; font-size:0.7rem;
+  background:var(--panel);
+}
+
+/* ============================================================
+   SECTION SCAFFOLDING
+   ============================================================ */
+section.phase{
+  padding:4.5rem 6vw;
+  border-bottom:1px solid var(--line);
+  scroll-margin-top:2rem;
+}
+section.phase.alt{background:linear-gradient(180deg, rgba(13,20,27,0.4), transparent);}
+
+.phase-head{
+  display:flex; flex-wrap:wrap; align-items:baseline; gap:1.2rem;
+  margin-bottom:0.6rem;
+}
+.phase-head .pnum{
+  font-family:var(--mono); font-size:0.78rem; color:var(--green);
+  border:1px solid var(--green-dim); padding:0.25rem 0.55rem; border-radius:3px;
+  letter-spacing:0.08em;
+}
+.phase-head h2{
+  font-family:var(--head); font-weight:700; font-size:clamp(1.5rem, 3vw, 2.1rem);
+  color:var(--text-bright); letter-spacing:-0.01em;
+}
+.phase-sub{
+  font-family:var(--mono); font-size:0.75rem; color:var(--text-dim);
+  margin-bottom:2.4rem; max-width:70ch;
+}
+
+.status-tag{
+  font-family:var(--mono); font-size:0.62rem; letter-spacing:0.1em;
+  padding:0.2rem 0.5rem; border-radius:2px; text-transform:uppercase;
+  display:inline-flex; align-items:center; gap:0.4rem;
+}
+.status-tag.high{background:var(--red-dim); color:#ffb3c0;}
+.status-tag.medium{background:var(--amber-dim); color:#ffe2a3;}
+.status-tag.info{background:var(--green-dim); color:#aef7d8;}
+.status-tag .dot{width:5px;height:5px;border-radius:50%;background:currentColor;}
+
+/* finding / definition block */
+.block{
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-radius:6px;
+  padding:1.4rem 1.6rem;
+  margin-bottom:1.4rem;
+  position:relative;
+}
+.block .blabel{
+  font-family:var(--mono); font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase;
+  color:var(--green); margin-bottom:0.6rem; display:flex; align-items:center; gap:0.5rem;
+}
+.block .blabel::before{content:"▸"; color:var(--green);}
+.block p{color:var(--text); font-size:0.96rem;}
+.block p + p{margin-top:0.6rem;}
+
+.two-col{
+  display:grid; grid-template-columns:1fr 1fr; gap:1.4rem;
+}
+@media (max-width:760px){.two-col{grid-template-columns:1fr;}}
+
+/* evidence list — like log lines */
+.evidence-list{list-style:none;}
+.evidence-list li{
+  display:flex; gap:0.7rem; align-items:flex-start;
+  padding:0.55rem 0;
+  border-top:1px dashed var(--line);
+  font-size:0.93rem;
+}
+.evidence-list li:first-child{border-top:none;}
+.evidence-list li::before{
+  content:"›";
+  color:var(--green);
+  font-family:var(--mono);
+  flex-shrink:0;
+  margin-top:0.05em;
+}
+
+/* card grid for controls / recs */
+.card-grid{
+  display:grid; grid-template-columns:repeat(auto-fit, minmax(220px,1fr));
+  gap:1px;
+  background:var(--line);
+  border:1px solid var(--line);
+  margin-top:0.6rem;
+}
+.card-grid .card{
+  background:var(--panel-2);
+  padding:1.1rem 1.2rem;
+  font-size:0.9rem;
+  display:flex; gap:0.7rem; align-items:flex-start;
+}
+.card-grid .card .ic{
+  flex-shrink:0; width:18px; height:18px; margin-top:0.15em;
+  color:var(--green);
+}
+
+.q-flag{
+  display:inline-flex; align-items:center; gap:0.45rem;
+  font-family:var(--mono); font-size:0.68rem; color:var(--text-dim);
+  margin-bottom:0.5rem; letter-spacing:0.05em;
+}
+.q-flag .qn{color:var(--amber);}
+
+/* ============================================================
+   TIMELINE (signature element)
+   ============================================================ */
+#timeline-console{
+  background:#000;
+  border:1px solid var(--line-bright);
+  border-radius:8px;
+  overflow:hidden;
+  box-shadow:0 0 0 1px rgba(0,255,156,0.05), 0 20px 60px -20px rgba(0,255,156,0.08);
+}
+.tl-titlebar{
+  display:flex; align-items:center; justify-content:space-between;
+  padding:0.65rem 1rem;
+  background:#0a0f13;
+  border-bottom:1px solid var(--line-bright);
+  font-family:var(--mono); font-size:0.7rem; color:var(--text-dim);
+}
+.tl-titlebar .dots{display:flex; gap:0.4rem;}
+.tl-titlebar .dots span{width:9px;height:9px;border-radius:50%;display:block;}
+.tl-titlebar .dots span:nth-child(1){background:#ff5f57;}
+.tl-titlebar .dots span:nth-child(2){background:#febc2e;}
+.tl-titlebar .dots span:nth-child(3){background:#28c840;}
+.tl-titlebar .live{display:flex; align-items:center; gap:0.4rem; color:var(--red);}
+.tl-titlebar .live .blob{width:6px;height:6px;border-radius:50%;background:var(--red); animation:pulse 1.4s infinite;}
+
+.tl-body{
+  max-height:560px;
+  overflow-y:auto;
+  padding:1.2rem 0;
+  font-family:var(--mono);
+}
+.tl-body::-webkit-scrollbar{width:8px;}
+.tl-body::-webkit-scrollbar-thumb{background:var(--line-bright); border-radius:4px;}
+
+.tl-entry{
+  display:grid;
+  grid-template-columns:120px 16px 1fr;
+  gap:0;
+  padding:0.85rem 1.2rem;
+  opacity:0;
+  transform:translateY(8px);
+  transition:opacity .5s ease, transform .5s ease;
+}
+.tl-entry.shown{opacity:1; transform:translateY(0);}
+.tl-entry .ts{
+  color:var(--green); font-size:0.74rem; padding-top:0.1rem; white-space:nowrap;
+}
+.tl-entry .rail{
+  position:relative;
+  display:flex; justify-content:center;
+}
+.tl-entry .rail::before{
+  content:""; position:absolute; top:0; bottom:-0.85rem; width:1px; background:var(--line-bright);
+}
+.tl-entry:last-child .rail::before{display:none;}
+.tl-entry .rail .node{
+  width:9px;height:9px;border-radius:50%;
+  background:var(--void); border:2px solid var(--green);
+  margin-top:0.15rem; z-index:1;
+}
+.tl-entry.sev-high .rail .node{border-color:var(--red); box-shadow:0 0 8px rgba(255,59,92,0.6);}
+.tl-entry.sev-med .rail .node{border-color:var(--amber);}
+.tl-entry .content{padding-left:1rem;}
+.tl-entry .ev-title{color:var(--text-bright); font-size:0.85rem; font-weight:600; margin-bottom:0.3rem;}
+.tl-entry .ev-detail{color:var(--text-dim); font-size:0.78rem; line-height:1.5;}
+.tl-entry .ev-impact{
+  display:inline-block; margin-top:0.45rem;
+  font-size:0.66rem; padding:0.15rem 0.45rem; border-radius:2px;
+  background:var(--panel-2); color:var(--text-dim); border:1px solid var(--line);
+}
+.tl-entry.sev-high .ev-impact{color:#ffb3c0; border-color:var(--red-dim);}
+.tl-entry.sev-med .ev-impact{color:#ffe2a3; border-color:var(--amber-dim);}
+
+@media (max-width:600px){
+  .tl-entry{grid-template-columns:70px 14px 1fr;}
+  .tl-entry .ts{font-size:0.64rem;}
+}
+
+/* ============================================================
+   IMPACT / FAILURE MATRIX
+   ============================================================ */
+.matrix{
+  display:grid; grid-template-columns:repeat(2,1fr); gap:1px;
+  background:var(--line); border:1px solid var(--line);
+}
+@media (max-width:700px){.matrix{grid-template-columns:1fr;}}
+.matrix .cell{background:var(--panel); padding:1.5rem 1.6rem;}
+.matrix .cell h3{
+  font-family:var(--head); font-size:1.02rem; color:var(--text-bright); margin-bottom:0.9rem;
+  display:flex; align-items:center; gap:0.5rem;
+}
+.matrix .cell h3 .sw{width:8px;height:8px;border-radius:50%;}
+.matrix .cell.phys h3 .sw{background:var(--red);}
+.matrix .cell.pers h3 .sw{background:var(--amber);}
+.matrix .cell.mgmt h3 .sw{background:#7aa2ff;}
+.matrix .cell.op h3 .sw{background:var(--green);}
+.matrix .cell.fin h3 .sw{background:var(--amber);}
+.matrix .cell.rep h3 .sw{background:#c792ea;}
+.matrix .cell.legal h3 .sw{background:var(--red);}
+.matrix .cell.priv h3 .sw{background:#7aa2ff;}
+
+/* recommendations numbered */
+.rec-list{list-style:none; counter-reset:rec;}
+.rec-list li{
+  counter-increment:rec;
+  display:grid; grid-template-columns:2.6rem 1fr; gap:1rem;
+  padding:1.1rem 0;
+  border-top:1px solid var(--line);
+  align-items:start;
+}
+.rec-list li:first-child{border-top:none;}
+.rec-list li::before{
+  content: counter(rec, decimal-leading-zero);
+  font-family:var(--mono); color:var(--green); font-size:1rem; font-weight:700;
+}
+.rec-list .r-title{color:var(--text-bright); font-weight:600; font-size:0.98rem; margin-bottom:0.2rem;}
+.rec-list .r-desc{color:var(--text-dim); font-size:0.88rem;}
+
+/* output format chips at end */
+.format-row{display:flex; gap:0.8rem; flex-wrap:wrap; margin-top:1rem;}
+.format-row span{
+  font-family:var(--mono); font-size:0.72rem; padding:0.4rem 0.8rem;
+  border:1px solid var(--line-bright); border-radius:20px; color:var(--text-dim);
+}
+.format-row span.sel{color:var(--green); border-color:var(--green-dim); background:rgba(0,255,156,0.06);}
+
+/* signoff */
+.signoff{
+  padding:5rem 6vw 6rem;
+  text-align:center;
+  position:relative;
+  background:
+    radial-gradient(ellipse 60% 50% at 50% 0%, rgba(0,255,156,0.06), transparent 70%),
+    var(--void);
+}
+.signoff .stamp{
+  display:inline-block;
+  border:2px solid var(--green);
+  color:var(--green);
+  font-family:var(--mono);
+  font-size:0.85rem;
+  letter-spacing:0.18em;
+  padding:0.7rem 1.6rem;
+  border-radius:4px;
+  transform:rotate(-3deg);
+  margin-bottom:1.6rem;
+}
+.signoff h2{
+  font-family:var(--head); font-size:clamp(1.6rem,3.4vw,2.4rem); color:var(--text-bright);
+}
+.signoff p{color:var(--text-dim); margin-top:0.8rem; max-width:50ch; margin-inline:auto;}
+.signoff .sig-row{
+  margin-top:2.6rem; display:flex; justify-content:center; gap:3rem; flex-wrap:wrap;
+}
+.sig-row .sig{font-family:var(--mono); font-size:0.78rem; color:var(--text-dim);}
+.sig-row .sig .name{display:block; color:var(--text-bright); font-size:0.95rem; margin-top:0.3rem; font-family:var(--head); font-weight:600;}
+
+footer{
+  border-top:1px solid var(--line);
+  padding:1.4rem 6vw;
+  font-family:var(--mono); font-size:0.68rem; color:var(--text-dim);
+  display:flex; justify-content:space-between; flex-wrap:wrap; gap:0.5rem;
+}
+
+/* back to top */
+#totop{
+  position:fixed; bottom:1.6rem; right:1.6rem; z-index:200;
+  width:42px;height:42px;border-radius:50%;
+  background:var(--panel); border:1px solid var(--line-bright);
+  color:var(--green); display:flex; align-items:center; justify-content:center;
+  opacity:0; pointer-events:none; transition:opacity .3s ease, transform .3s ease;
+  font-size:1rem;
+}
+#totop.show{opacity:1; pointer-events:auto;}
+#totop:hover{transform:translateY(-3px); border-color:var(--green-dim);}
+
+/* glitch hover for hero title (subtle, restrained) */
+.glitch-target{position:relative; display:inline-block;}
+
+/* small reveal-on-scroll */
+.reveal{opacity:0; transform:translateY(14px); transition:opacity .6s ease, transform .6s ease;}
+.reveal.in{opacity:1; transform:translateY(0);}
+
+</style>
+</head>
+<body>
+
+<!-- ============== BOOT OVERLAY ============== -->
+<div id="boot" aria-hidden="true">
+<pre id="boot-text"></pre>
+</div>
+
+<!-- ============== ALERT BANNER ============== -->
+<div id="alertbar">
+  <div class="marquee-track" id="marquee">
+    <!-- duplicated via JS for seamless loop -->
+  </div>
+</div>
+
+<div class="shell">
+
+  <!-- ============== SIDEBAR ============== -->
+  <nav id="sidebar" aria-label="Case file navigation">
+    <div class="case-id">
+      <span class="tag">CLASSIFIED // USIU</span>
+      <h1>Case File #02<br>Operation Insider Whack-A-Mole</h1>
+      <div class="sub">WMSU-ILS · IAS-2 · Unit: USIU-07</div>
+    </div>
+    <ul id="navlist">
+      <li><a href="#overview" data-sec="overview"><span class="num">00</span> Overview</a></li>
+      <li><a href="#phase1" data-sec="phase1"><span class="num">01</span> Physical Breach</a></li>
+      <li><a href="#phase2" data-sec="phase2"><span class="num">02</span> Mobile &amp; Data</a></li>
+      <li><a href="#phase3" data-sec="phase3"><span class="num">03</span> Personnel Sec.</a></li>
+      <li><a href="#phase4" data-sec="phase4"><span class="num">04</span> Mgmt Review</a></li>
+      <li><a href="#phase5" data-sec="phase5"><span class="num">05</span> Digital Forensics</a></li>
+      <li><a href="#timeline" data-sec="timeline"><span class="num">06</span> Incident Timeline</a></li>
+      <li><a href="#failures" data-sec="failures"><span class="num">07</span> Failure Analysis</a></li>
+      <li><a href="#impact" data-sec="impact"><span class="num">08</span> Impact Analysis</a></li>
+      <li><a href="#improve" data-sec="improve"><span class="num">09</span> Improvement Plan</a></li>
+      <li><a href="#recs" data-sec="recs"><span class="num">10</span> Recommendations</a></li>
+    </ul>
+    <div id="sidebar-foot">
+      <div class="row"><span>EVIDENCE INTEGRITY</span><span class="ok">VERIFIED</span></div>
+      <div class="row"><span>CASE STATUS</span><span class="ok">CLOSED — FOR REVIEW</span></div>
+    </div>
+  </nav>
+
+  <!-- ============== MAIN CONTENT ============== -->
+  <main>
+
+    <!-- HERO -->
+    <header class="hero" id="overview">
+      <div class="crumbs">USIU // CASE-02 // <span class="green">STATUS: INVESTIGATION COMPLETE</span></div>
+      <h1>An insider walked out<br>the front door <em>twice.</em><br>Once in person. Once on a USB.</h1>
+      <p class="desc">A full reconstruction of the WMSU insider-threat incident — physical breach, personnel offboarding failure, and digital exfiltration — assembled by the University Security Investigation Unit from CCTV logs, audit trails, and workstation forensics.</p>
+
+      <div class="meta-grid">
+        <div><div class="k">Threat Level</div><div class="v red">HIGH</div></div>
+        <div><div class="k">Time Detected</div><div class="v">08:45 AM</div></div>
+        <div><div class="k">Breach Entry</div><div class="v amber">11:37 PM</div></div>
+        <div><div class="k">Person of Interest</div><div class="v">Resigned Employee</div></div>
+        <div><div class="k">Areas Affected</div><div class="v">5 Facilities</div></div>
+        <div><div class="k">Evidence Sources</div><div class="v">7 Identified</div></div>
+        <div><div class="k">Offboarding</div><div class="v red">FAILED</div></div>
+        <div><div class="k">Chain of Custody</div><div class="v green">MAINTAINED</div></div>
+      </div>
+
+      <div class="agents">
+        <div class="agent-chip"><span class="id-dot">MA</span> Agent Abdu, Mohammad Azeem S.</div>
+        <div class="agent-chip"><span class="id-dot">EB</span> Agent Libradilla Jr., Eric B.</div>
+      </div>
+    </header>
+
+    <!-- INITIAL INCIDENT ALERT -->
+    <section class="phase" id="initial-alert">
+      <div class="phase-head">
+        <span class="pnum">ALERT-001</span>
+        <h2>Security Incident Alert</h2>
+        <span class="status-tag high"><span class="dot"></span>Threat: High</span>
+      </div>
+      <p class="phase-sub">University Security Management Office · Time Detected 08:45 AM</p>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">Affected Areas</div>
+          <ul class="evidence-list">
+            <li>Research and Innovation Center</li>
+            <li>Registrar's Office</li>
+            <li>Data Center Facility</li>
+            <li>Human Resource Office</li>
+            <li>Faculty Records Repository</li>
+          </ul>
+        </div>
+        <div class="block">
+          <div class="blabel">Initial Findings</div>
+          <ul class="evidence-list">
+            <li>Unauthorized access card usage</li>
+            <li>CCTV blind spots exploited</li>
+            <li>Multiple after-hours facility entries</li>
+            <li>Confidential files copied to external storage devices</li>
+            <li>Missing visitor access logs</li>
+            <li>Unauthorized account activity</li>
+            <li>Evidence of deleted log files</li>
+          </ul>
+        </div>
+      </div>
+      <p class="mono" style="font-size:0.8rem; color:var(--text-dim); margin-top:0.8rem;">A recently resigned employee is considered a person of interest. Investigation remains ongoing.</p>
+    </section>
+
+    <!-- PHASE 1 -->
+    <section class="phase alt" id="phase1">
+      <div class="phase-head">
+        <span class="pnum">PHASE 01</span>
+        <h2>Physical Security Breach</h2>
+        <span class="status-tag high"><span class="dot"></span>Server Room — 11:37 PM</span>
+      </div>
+      <p class="phase-sub">CCTV footage shows tailgating behind authorized personnel, access to a restricted floor, prolonged presence in the server room, and incomplete visitor documentation.</p>
+
+      <div class="block">
+        <div class="blabel">Define: Physical Security</div>
+        <p>Physical security is the protection of facilities, equipment, personnel, and other tangible assets from unauthorized access, theft, damage, or disruption. It serves as the first line of defense for information systems.</p>
+      </div>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">Four Physical Security Weaknesses</div>
+          <ul class="evidence-list">
+            <li>Tailgating behind authorized personnel</li>
+            <li>CCTV blind spots</li>
+            <li>Incomplete visitor documentation</li>
+            <li>Weak access control enforcement in restricted areas</li>
+          </ul>
+        </div>
+        <div class="block">
+          <div class="blabel">How Tailgating Bypasses Access Control</div>
+          <p>Tailgating occurs when an unauthorized person follows an authorized individual into a secured area without presenting credentials. This bypasses access card and authentication systems because the attacker relies on another person's authorization rather than their own.</p>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="blabel">Why Strong Physical Security Is Essential</div>
+        <p>Even strong cybersecurity measures can fail if attackers gain physical access to systems. Unauthorized physical access can lead to theft, damage, or compromise of sensitive information — no firewall stops someone walking through an unlocked door.</p>
+      </div>
+
+      <div class="two-col">
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Recommended Physical Access Controls</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Biometric authentication</div>
+            <div class="card"><span class="ic">◆</span>RFID access cards with logging</div>
+            <div class="card"><span class="ic">◆</span>Security guards at restricted areas</div>
+            <div class="card"><span class="ic">◆</span>Anti-tailgating doors / mantraps</div>
+            <div class="card"><span class="ic">◆</span>Improved CCTV coverage</div>
+          </div>
+        </div>
+        <div class="block" style="height:fit-content;">
+          <div class="blabel">How CCTV Supports Investigations</div>
+          <p>CCTV provides deterrence, investigation support, and evidence collection by recording activities that can later be reviewed to reconstruct events — exactly how investigators identified the tailgating entry in this case.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHASE 2 -->
+    <section class="phase" id="phase2">
+      <div class="phase-head">
+        <span class="pnum">PHASE 02</span>
+        <h2>Mobile Device &amp; Data Handling Incident</h2>
+        <span class="status-tag medium"><span class="dot"></span>Personal USB Connected</span>
+      </div>
+      <p class="phase-sub">Audit records show multiple file transfers, access to confidential records, large quantities of copied data, and unauthorized external storage usage.</p>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">Why Portable Storage Devices Create Risk</div>
+          <p>Portable storage devices can be used to copy large amounts of confidential data, introduce malware, and bypass organizational security controls that would normally monitor network-based transfers.</p>
+        </div>
+        <div class="block">
+          <div class="blabel">Risks of Mobile &amp; Portable Systems</div>
+          <ul class="evidence-list">
+            <li>Data theft if lost or stolen</li>
+            <li>Unauthorized access</li>
+            <li>Malware infections</li>
+            <li>Exposure through insecure networks</li>
+            <li>Data leakage</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">Define: Data Leakage</div>
+          <p>Data leakage is the unauthorized transmission, disclosure, or transfer of confidential information to unauthorized individuals or external locations.</p>
+        </div>
+        <div class="block">
+          <div class="blabel">How Removable Media Bypasses Controls</div>
+          <p>Removable media can directly transfer files from a secure workstation without using network channels — meaning the activity goes unseen by security tools that only monitor network traffic.</p>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Policies for External Storage Devices</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Prohibit unauthorized USB devices</div>
+            <div class="card"><span class="ic">◆</span>Require management approval</div>
+            <div class="card"><span class="ic">◆</span>Encrypt approved storage devices</div>
+            <div class="card"><span class="ic">◆</span>Maintain audit logs of device usage</div>
+            <div class="card"><span class="ic">◆</span>Conduct regular monitoring</div>
+          </div>
+        </div>
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Technical Controls</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>USB port control software</div>
+            <div class="card"><span class="ic">◆</span>Data Loss Prevention (DLP)</div>
+            <div class="card"><span class="ic">◆</span>Endpoint protection systems</div>
+            <div class="card"><span class="ic">◆</span>Device encryption</div>
+            <div class="card"><span class="ic">◆</span>Access monitoring and logging</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHASE 3 -->
+    <section class="phase alt" id="phase3">
+      <div class="phase-head">
+        <span class="pnum">PHASE 03</span>
+        <h2>Personnel Security Investigation</h2>
+        <span class="status-tag high"><span class="dot"></span>Offboarding Failure</span>
+      </div>
+      <p class="phase-sub">HR reported the employee resigned two weeks prior to the incident. Access privileges remained fully active throughout.</p>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">How Personnel Security Supports Information Security</div>
+          <p>Personnel security ensures employees follow policies, receive proper training, and are granted only necessary access privileges. Employees can either strengthen or weaken an organization's security posture.</p>
+        </div>
+        <div class="block">
+          <div class="blabel">Principle of Least Privilege</div>
+          <p>The Principle of Least Privilege means users should only have the minimum access rights required to perform their job responsibilities — nothing more, regardless of seniority or convenience.</p>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="blabel">Security Failures During Employee Separation</div>
+        <div class="card-grid">
+          <div class="card"><span class="ic">✕</span>Accounts remained active</div>
+          <div class="card"><span class="ic">✕</span>Administrator rights were not removed</div>
+          <div class="card"><span class="ic">✕</span>Access cards still worked</div>
+          <div class="card"><span class="ic">✕</span>Company devices were not recovered</div>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="blabel">Importance of Account Deactivation</div>
+        <p>Account deactivation prevents former employees from accessing systems and reduces insider threat exposure. Organizations should disable accounts immediately upon termination — not weeks later, and never "when someone gets around to it."</p>
+      </div>
+
+      <div class="two-col">
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Risks of Excessive Privileges</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Unauthorized access to sensitive information</div>
+            <div class="card"><span class="ic">◆</span>Data theft</div>
+            <div class="card"><span class="ic">◆</span>Accidental modifications</div>
+            <div class="card"><span class="ic">◆</span>Increased insider threat risk</div>
+          </div>
+        </div>
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Recommended Offboarding Procedures</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Immediately disable accounts</div>
+            <div class="card"><span class="ic">◆</span>Revoke physical access</div>
+            <div class="card"><span class="ic">◆</span>Recover company equipment</div>
+            <div class="card"><span class="ic">◆</span>Remove administrative privileges</div>
+            <div class="card"><span class="ic">◆</span>Conduct exit security reviews</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PHASE 4 -->
+    <section class="phase" id="phase4">
+      <div class="phase-head">
+        <span class="pnum">PHASE 04</span>
+        <h2>Security Management &amp; Maintenance Review</h2>
+        <span class="status-tag medium"><span class="dot"></span>3 Years Without Policy Review</span>
+      </div>
+      <p class="phase-sub">Security policies hadn't been reviewed in three years. Vulnerability assessments were rare, training was outdated, and no recent audits had been completed.</p>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">Why Information Security Requires Continuous Maintenance</div>
+          <p>Threats and vulnerabilities constantly evolve. Security controls must be continuously reviewed, updated, and improved to remain effective — a policy frozen in time becomes a liability, not a safeguard.</p>
+        </div>
+        <div class="block">
+          <div class="blabel">Define: Vulnerability Assessment</div>
+          <p>A vulnerability assessment is the process of identifying weaknesses within systems, applications, or security controls before an attacker finds them first.</p>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="blabel">Planning → Risk → Vulnerability → Remediation → Monitoring</div>
+        <ul class="evidence-list">
+          <li><strong style="color:var(--text-bright);">Planning</strong> establishes security objectives.</li>
+          <li><strong style="color:var(--text-bright);">Risk Assessment</strong> identifies threats and risks.</li>
+          <li><strong style="color:var(--text-bright);">Vulnerability Assessment</strong> identifies weaknesses.</li>
+          <li><strong style="color:var(--text-bright);">Remediation</strong> corrects identified weaknesses.</li>
+          <li><strong style="color:var(--text-bright);">Monitoring</strong> ensures continued effectiveness.</li>
+        </ul>
+      </div>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">Organizational Failures Identified</div>
+          <ul class="evidence-list">
+            <li>Policies not reviewed for three years</li>
+            <li>Lack of vulnerability assessments</li>
+            <li>Outdated security awareness training</li>
+            <li>No recent security audits</li>
+          </ul>
+        </div>
+        <div class="block">
+          <div class="blabel">Security Management Improvements</div>
+          <ul class="evidence-list">
+            <li>Conduct regular audits</li>
+            <li>Update policies annually</li>
+            <li>Perform vulnerability assessments</li>
+            <li>Improve employee training</li>
+            <li>Implement continuous monitoring</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="blabel">How Continuous Monitoring Strengthens Security</div>
+        <p>Continuous monitoring detects threats early, identifies policy violations, and helps organizations respond quickly to incidents — turning months of blind exposure into hours.</p>
+      </div>
+    </section>
+
+    <!-- PHASE 5 -->
+    <section class="phase alt" id="phase5">
+      <div class="phase-head">
+        <span class="pnum">PHASE 05</span>
+        <h2>Digital Forensics Investigation</h2>
+        <span class="status-tag info"><span class="dot"></span>Evidence Preserved</span>
+      </div>
+      <p class="phase-sub">Analysts recovered the suspect's workstation: deleted documents, deleted browser history, external device connection records, unauthorized file transfers, and suspicious account activity logs.</p>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">Define: Digital Forensics</div>
+          <p>Digital forensics is the process of identifying, collecting, preserving, analyzing, and presenting digital evidence to support investigations and legal proceedings.</p>
+        </div>
+        <div class="block">
+          <div class="blabel">Importance of Digital Evidence</div>
+          <p>Digital evidence helps determine what happened, who was involved, when it occurred, and what information was affected — turning suspicion into a documented case.</p>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="blabel">Five Phases of Digital Forensics</div>
+        <div class="card-grid">
+          <div class="card"><span class="ic">①</span>Identification</div>
+          <div class="card"><span class="ic">②</span>Collection</div>
+          <div class="card"><span class="ic">③</span>Preservation</div>
+          <div class="card"><span class="ic">④</span>Analysis</div>
+          <div class="card"><span class="ic">⑤</span>Presentation</div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="block">
+          <div class="blabel">Why Evidence Preservation Is Critical</div>
+          <p>Preservation ensures evidence integrity and prevents alteration, making the evidence reliable and admissible in disciplinary or legal proceedings.</p>
+        </div>
+        <div class="block">
+          <div class="blabel">Define: Chain of Custody</div>
+          <p>Chain of custody is the documented record showing who collected, handled, stored, and accessed evidence throughout an investigation.</p>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Possible Digital Evidence Sources</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Workstation hard drives</div>
+            <div class="card"><span class="ic">◆</span>Deleted files</div>
+            <div class="card"><span class="ic">◆</span>Browser history</div>
+            <div class="card"><span class="ic">◆</span>USB connection logs</div>
+            <div class="card"><span class="ic">◆</span>Security logs</div>
+            <div class="card"><span class="ic">◆</span>Account activity logs</div>
+            <div class="card"><span class="ic">◆</span>Network traffic records</div>
+          </div>
+        </div>
+        <div class="block" style="height:fit-content;">
+          <div class="blabel">How Forensic Findings Support Legal Proceedings</div>
+          <p>Forensic findings provide documented and verifiable evidence that can support disciplinary actions, administrative investigations, or legal prosecution.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- TIMELINE -->
+    <section class="phase" id="timeline">
+      <div class="phase-head">
+        <span class="pnum">RECONSTRUCTION</span>
+        <h2>Incident Timeline</h2>
+      </div>
+      <p class="phase-sub">Reconstructed sequence of events from resignation to detection, correlated against CCTV, audit, and workstation evidence. Scroll the console below.</p>
+
+      <div id="timeline-console">
+        <div class="tl-titlebar">
+          <div class="dots"><span></span><span></span><span></span></div>
+          <div>usiu-forensics — incident_log.tail</div>
+          <div class="live"><span class="blob"></span> RECONSTRUCTED</div>
+        </div>
+        <div class="tl-body" id="tl-body"><!-- JS populated --></div>
+      </div>
+    </section>
+
+    <!-- FAILURE ANALYSIS -->
+    <section class="phase alt" id="failures">
+      <div class="phase-head">
+        <span class="pnum">ANALYSIS</span>
+        <h2>Security Failure Analysis</h2>
+      </div>
+      <p class="phase-sub">Failures spanned three layers: the door, the org chart, and the policy binder.</p>
+
+      <div class="matrix">
+        <div class="cell phys">
+          <h3><span class="sw"></span>Physical Security Failures</h3>
+          <ul class="evidence-list">
+            <li>Tailgating</li>
+            <li>CCTV blind spots</li>
+            <li>Poor visitor management</li>
+            <li>Weak access control enforcement</li>
+          </ul>
+        </div>
+        <div class="cell pers">
+          <h3><span class="sw"></span>Personnel Security Failures</h3>
+          <ul class="evidence-list">
+            <li>Failure to revoke access</li>
+            <li>Excessive privileges</li>
+            <li>Failure to recover devices</li>
+            <li>Poor offboarding process</li>
+          </ul>
+        </div>
+        <div class="cell mgmt" style="grid-column:1 / -1;">
+          <h3><span class="sw"></span>Management Failures</h3>
+          <ul class="evidence-list">
+            <li>Outdated policies</li>
+            <li>No recent audits</li>
+            <li>Infrequent vulnerability assessments</li>
+            <li>Weak security awareness training</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- IMPACT ANALYSIS -->
+    <section class="phase" id="impact">
+      <div class="phase-head">
+        <span class="pnum">CONSEQUENCE</span>
+        <h2>Impact Analysis</h2>
+      </div>
+      <p class="phase-sub">What the breach actually costs, beyond the server room.</p>
+
+      <div class="matrix">
+        <div class="cell op">
+          <h3><span class="sw"></span>Operational Impact</h3>
+          <ul class="evidence-list">
+            <li>Disruption of university operations</li>
+            <li>Compromised systems</li>
+          </ul>
+        </div>
+        <div class="cell fin">
+          <h3><span class="sw"></span>Financial Impact</h3>
+          <ul class="evidence-list">
+            <li>Investigation costs</li>
+            <li>Potential regulatory penalties</li>
+          </ul>
+        </div>
+        <div class="cell rep">
+          <h3><span class="sw"></span>Reputational Impact</h3>
+          <ul class="evidence-list">
+            <li>Loss of trust among students and staff</li>
+          </ul>
+        </div>
+        <div class="cell legal">
+          <h3><span class="sw"></span>Legal Impact</h3>
+          <ul class="evidence-list">
+            <li>Possible lawsuits and compliance violations</li>
+          </ul>
+        </div>
+        <div class="cell priv" style="grid-column:1 / -1;">
+          <h3><span class="sw"></span>Privacy Impact</h3>
+          <ul class="evidence-list">
+            <li>Exposure of confidential employee, student, and university records</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- IMPROVEMENT PLAN -->
+    <section class="phase alt" id="improve">
+      <div class="phase-head">
+        <span class="pnum">REMEDIATION</span>
+        <h2>Security Improvement Plan</h2>
+      </div>
+      <p class="phase-sub">The fix, mapped to the same four layers that failed.</p>
+
+      <div class="two-col">
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Physical Security</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Biometric access control</div>
+            <div class="card"><span class="ic">◆</span>Expanded CCTV coverage</div>
+            <div class="card"><span class="ic">◆</span>Anti-tailgating controls</div>
+          </div>
+        </div>
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Personnel Security</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Formal offboarding procedures</div>
+            <div class="card"><span class="ic">◆</span>Least privilege enforcement</div>
+            <div class="card"><span class="ic">◆</span>Regular privilege reviews</div>
+          </div>
+        </div>
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Security Maintenance</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Annual policy reviews</div>
+            <div class="card"><span class="ic">◆</span>Quarterly vulnerability assessments</div>
+            <div class="card"><span class="ic">◆</span>Security awareness training</div>
+          </div>
+        </div>
+        <div>
+          <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--green); margin-bottom:0.6rem;">▸ Forensic Readiness</div>
+          <div class="card-grid">
+            <div class="card"><span class="ic">◆</span>Centralized log management</div>
+            <div class="card"><span class="ic">◆</span>Evidence handling procedures</div>
+            <div class="card"><span class="ic">◆</span>Incident response plan</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RECOMMENDATIONS -->
+    <section class="phase" id="recs">
+      <div class="phase-head">
+        <span class="pnum">FINAL BRIEF</span>
+        <h2>Cybersecurity &amp; Security Management Recommendations</h2>
+      </div>
+      <p class="phase-sub">Five-plus, realistic, university-appropriate actions to close the gaps this case exposed.</p>
+
+      <ol class="rec-list">
+        <li><div class="r-title">Implement strict offboarding procedures</div><div class="r-desc">Disable accounts, revoke access, and recover devices the moment employment ends — not weeks later.</div></li>
+        <li><div class="r-title">Enforce the Principle of Least Privilege</div><div class="r-desc">Grant only the access required for the role, and review it on a schedule, not by exception.</div></li>
+        <li><div class="r-title">Deploy Data Loss Prevention (DLP) solutions</div><div class="r-desc">Monitor and restrict the movement of confidential data to removable and external media.</div></li>
+        <li><div class="r-title">Conduct regular security audits and vulnerability assessments</div><div class="r-desc">Replace the three-year policy gap with a recurring, scheduled review cycle.</div></li>
+        <li><div class="r-title">Improve CCTV and physical access controls</div><div class="r-desc">Close blind spots, log visitor access properly, and add anti-tailgating measures at sensitive doors.</div></li>
+        <li><div class="r-title">Provide continuous security awareness training</div><div class="r-desc">Keep staff current on physical, personnel, and digital security practices — not a one-time onboarding slide deck.</div></li>
+        <li><div class="r-title">Maintain centralized logging and monitoring systems</div><div class="r-desc">Aggregate access, account, and network logs so suspicious activity is visible in real time, not after the fact.</div></li>
+        <li><div class="r-title">Establish a formal digital forensics and incident response program</div><div class="r-desc">Define evidence handling, chain of custody, and escalation paths before the next incident — not during it.</div></li>
+      </ol>
+
+      <div style="margin-top:2.5rem;">
+        <div class="blabel mono" style="font-size:0.66rem; letter-spacing:0.12em; text-transform:uppercase; color:var(--text-dim); margin-bottom:0.6rem;">▸ Submission Format</div>
+        <div class="format-row">
+          <span>Presentation (5+ slides)</span>
+          <span>Investigation poster / infographic</span>
+          <span>Security investigation report</span>
+          <span class="sel">★ Web Investigation Dashboard</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SIGNOFF -->
+    <section class="signoff">
+      <div class="stamp">CASE CLOSED</div>
+      <h2>End of Presentation</h2>
+      <p>Be safe. God bless. — University Security Investigation Unit, Case #02.</p>
+      <div class="sig-row">
+        <div class="sig">Investigating Agent<span class="name">Abdu, Mohammad Azeem S.</span></div>
+        <div class="sig">Investigating Agent<span class="name">Libradilla Jr., Eric B.</span></div>
+      </div>
+    </section>
+
+    <footer>
+      <span>WMSU College of Computing Studies — Department of Information Technology</span>
+      <span>Information Assurance &amp; Security II — Case File #02</span>
+    </footer>
+
+  </main>
+</div>
+
+<button id="totop" aria-label="Back to top" onclick="document.getElementById('overview').scrollIntoView({behavior:'smooth'})">↑</button>
+
+<script>
+/* ============== BOOT SEQUENCE ============== */
+(function(){
+  const lines = [
+    "USIU FORENSICS CONSOLE v2.4",
+    "initializing secure session...........[OK]",
+    "mounting case file CASE-02............[OK]",
+    "verifying chain of custody............[OK]",
+    "loading CCTV archive..................[OK]",
+    "loading audit logs....................[OK]",
+    "decrypting workstation image..........[OK]",
+    "",
+    "ACCESS GRANTED — WELCOME, INVESTIGATOR"
+  ];
+  const el = document.getElementById('boot-text');
+  let out = "";
+  let li = 0;
+  function typeLine(){
+    if(li >= lines.length){
+      setTimeout(()=>{ document.getElementById('boot').classList.add('hidden'); }, 350);
+      return;
+    }
+    out += lines[li] + "\n";
+    el.innerHTML = out + '<span class="cursor">&nbsp;</span>';
+    li++;
+    setTimeout(typeLine, li <= 1 ? 260 : 130);
+  }
+  // respect reduced motion: skip animation, show instantly then hide quickly
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(reduced){
+    document.getElementById('boot').classList.add('hidden');
+  } else {
+    typeLine();
+  }
+})();
+
+/* ============== ALERT MARQUEE ============== */
+(function(){
+  const items = [
+    '<span><span class="dot"></span><strong>THREAT LEVEL: HIGH</strong></span>',
+    '<span>5 RESTRICTED AREAS BREACHED</span>',
+    '<span class="amber">OFFBOARDING PROCEDURE: FAILED</span>',
+    '<span>UNAUTHORIZED ACCESS CARD USAGE DETECTED</span>',
+    '<span>EVIDENCE OF DELETED LOG FILES</span>',
+    '<span class="amber">CASE STATUS: CLOSED FOR ACADEMIC REVIEW</span>',
+  ];
+  const track = document.getElementById('marquee');
+  const html = items.join('<span>&nbsp;//&nbsp;</span>');
+  track.innerHTML = html + '<span>&nbsp;//&nbsp;</span>' + html; // duplicate for seamless loop
+})();
+
+/* ============== SIDEBAR ACTIVE STATE (scrollspy) ============== */
+(function(){
+  const sections = document.querySelectorAll('main section, main header');
+  const links = document.querySelectorAll('#navlist a');
+  const map = {};
+  links.forEach(l => map[l.dataset.sec] = l);
+
+  const obs = new IntersectionObserver((entries)=>{
+    entries.forEach(entry=>{
+      if(entry.isIntersecting){
+        const id = entry.target.id;
+        if(map[id]){
+          links.forEach(l=>l.classList.remove('active'));
+          map[id].classList.add('active');
+        }
+      }
+    });
+  }, {rootMargin: '-15% 0px -70% 0px', threshold:0});
+
+  sections.forEach(s=>{ if(s.id) obs.observe(s); });
+})();
+
+/* ============== BACK TO TOP VISIBILITY ============== */
+(function(){
+  const btn = document.getElementById('totop');
+  window.addEventListener('scroll', ()=>{
+    btn.classList.toggle('show', window.scrollY > 800);
+  });
+})();
+
+/* ============== REVEAL ON SCROLL ============== */
+(function(){
+  document.querySelectorAll('.block, .matrix .cell, .rec-list li').forEach(el=>el.classList.add('reveal'));
+  const obs = new IntersectionObserver((entries)=>{
+    entries.forEach(e=>{
+      if(e.isIntersecting){ e.target.classList.add('in'); obs.unobserve(e.target); }
+    });
+  }, {threshold:0.12});
+  document.querySelectorAll('.reveal').forEach(el=>obs.observe(el));
+})();
+
+/* ============== TIMELINE DATA + RENDER ============== */
+(function(){
+  const data = [
+    {t:'T-2 WEEKS', sev:'med', title:'Employee resigns from the university.', detail:'HR records indicate resignation.', impact:'Offboarding procedures should have been initiated.'},
+    {t:'T-2W → DAY', sev:'high', title:'Access privileges remain active.', detail:'User accounts, administrator rights, and access cards were not revoked.', impact:'Creates an insider threat opportunity.'},
+    {t:'23:37', sev:'high', title:'Suspect enters restricted area.', detail:'CCTV footage shows tailgating behind authorized personnel.', impact:'Unauthorized physical access achieved.'},
+    {t:'23:4X', sev:'high', title:'Suspect reaches restricted floor.', detail:'Access to a restricted floor despite lacking authorization.', impact:'Physical security controls bypassed.'},
+    {t:'23:5X', sev:'high', title:'Suspect remains inside server room.', detail:'Prolonged presence recorded by CCTV.', impact:'Opportunity to access sensitive systems and information.'},
+    {t:'00:0X', sev:'med', title:'CCTV blind spots exploited.', detail:'Security officers noted blind spot usage.', impact:'Activities partially concealed from monitoring.'},
+    {t:'00:1X', sev:'med', title:'Visitor documentation not completed.', detail:'Missing / incomplete visitor records.', impact:'Reduced accountability and traceability.'},
+    {t:'00:2X', sev:'high', title:'Personal USB device connected to workstation.', detail:'External device connection records recovered.', impact:'Unauthorized data transfer becomes possible.'},
+    {t:'00:3X', sev:'high', title:'Confidential files accessed.', detail:'Audit logs show access to sensitive records.', impact:'Exposure of institutional information.'},
+    {t:'00:4X', sev:'high', title:'Large quantities of data copied.', detail:'Multiple file transfers to removable media.', impact:'Data leakage incident occurs.'},
+    {t:'00:5X', sev:'high', title:'Attempt to remove evidence.', detail:'Deleted documents, browser history, and log files discovered.', impact:'Investigation becomes more difficult.'},
+    {t:'01:0X', sev:'high', title:'Suspect leaves with copied information.', detail:'Missing data and removable media activity.', impact:'Confidential information compromised.'},
+    {t:'08:45', sev:'med', title:'Incident detected by security personnel.', detail:'Unauthorized access card usage and suspicious activity identified.', impact:'Formal investigation begins.'},
+    {t:'08:45+', sev:'low', title:'Digital forensic analysis conducted.', detail:'Workstation, logs, deleted files, and USB history examined.', impact:'Evidence preserved for disciplinary and legal action.'},
+  ];
+
+  const body = document.getElementById('tl-body');
+  data.forEach(d=>{
+    const sevClass = d.sev === 'high' ? 'sev-high' : (d.sev === 'med' ? 'sev-med' : '');
+    const row = document.createElement('div');
+    row.className = `tl-entry ${sevClass}`;
+    row.innerHTML = `
+      <div class="ts">${d.t}</div>
+      <div class="rail"><div class="node"></div></div>
+      <div class="content">
+        <div class="ev-title">${d.title}</div>
+        <div class="ev-detail">${d.detail}</div>
+        <div class="ev-impact">${d.impact}</div>
+      </div>`;
+    body.appendChild(row);
+  });
+
+  // reveal timeline entries as they're visible within the scrollable console
+  const entries = document.querySelectorAll('.tl-entry');
+  const tlObs = new IntersectionObserver((ents)=>{
+    ents.forEach(e=>{ if(e.isIntersecting){ e.target.classList.add('shown'); } });
+  }, {root: body, threshold:0.2});
+  entries.forEach(e=>tlObs.observe(e));
+})();
+</script>
+
+</body>
+</html>
